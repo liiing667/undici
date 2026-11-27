@@ -559,6 +559,40 @@ describe('parseVaryHeader', () => {
     const result = parseVaryHeader('*', headers)
     deepStrictEqual(result, headers)
   })
+
+  test('keeps a vary directive named __proto__ as data', () => {
+    const headers = {}
+    Object.defineProperty(headers, '__proto__', {
+      value: 'pwned',
+      enumerable: true,
+      configurable: true,
+      writable: true
+    })
+
+    const result = parseVaryHeader('__proto__', headers)
+    strictEqual(Object.getOwnPropertyDescriptor(result, '__proto__').value, 'pwned')
+    strictEqual(Object.getPrototypeOf(result), Object.prototype)
+  })
+
+  test('vary directive __proto__ with an array value does not pollute the prototype', () => {
+    const headers = {}
+    Object.defineProperty(headers, '__proto__', {
+      value: ['a', 'b'],
+      enumerable: true,
+      configurable: true,
+      writable: true
+    })
+
+    const result = parseVaryHeader('__proto__', headers)
+    deepStrictEqual(Object.getOwnPropertyDescriptor(result, '__proto__').value, ['a', 'b'])
+    strictEqual(Object.getPrototypeOf(result), Object.prototype)
+  })
+
+  test('vary directive __proto__ absent from the request headers is stored as null', () => {
+    const result = parseVaryHeader('__proto__', {})
+    strictEqual(Object.getOwnPropertyDescriptor(result, '__proto__').value, null)
+    strictEqual(Object.getPrototypeOf(result), Object.prototype)
+  })
 })
 
 describe('isEtagUsable', () => {
