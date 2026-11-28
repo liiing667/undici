@@ -50,3 +50,18 @@ test('compose allows unrelated interceptors with cache', () => {
     cache()
   ))
 })
+
+test('compose keeps the cache-after-redirect ordering across separate compose calls', () => {
+  assert.throws(
+    () => new Agent().compose(cache()).compose(redirect()),
+    /must be composed after the redirect interceptor/
+  )
+
+  assert.throws(
+    () => new Agent().compose(cache()).compose(deduplicate()).compose(redirect()),
+    /must be composed after the redirect interceptor/
+  )
+
+  assert.doesNotThrow(() => new Agent().compose(redirect()).compose(cache()))
+  assert.doesNotThrow(() => new Agent().compose(redirect()).compose(deduplicate()).compose(cache()))
+})

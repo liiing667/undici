@@ -42,6 +42,37 @@ test('SqliteCacheStore invalidates entries from the previous cache format', { sk
   strictEqual(store.size, 0)
 })
 
+test('SqliteCacheStore invalidates redirect entries from the previous cache generation', { skip: runtimeFeatures.has('sqlite') === false }, async (t) => {
+  const { DatabaseSync } = require('node:sqlite')
+  const sqliteLocation = join(tmpdir(), `undici-cache-interceptor-v5-${process.pid}.sqlite`)
+  await rm(sqliteLocation, { force: true })
+  const oldDatabase = new DatabaseSync(sqliteLocation)
+  oldDatabase.exec(`
+    CREATE TABLE cacheInterceptorV5 (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      url TEXT NOT NULL,
+      method TEXT NOT NULL
+    );
+    INSERT INTO cacheInterceptorV5 (url, method)
+    VALUES ('http://example.test//resource', 'GET');
+  `)
+  oldDatabase.close()
+
+  const store = new SqliteCacheStore({ location: sqliteLocation })
+  t.after(async () => {
+    store.close()
+    await rm(sqliteLocation, { force: true })
+  })
+
+  strictEqual(store.get({
+    origin: 'http://example.test',
+    path: '/resource',
+    method: 'GET',
+    headers: {}
+  }), undefined)
+  strictEqual(store.size, 0)
+})
+
 test('SqliteCacheStore works nicely with multiple stores', { skip: runtimeFeatures.has('sqlite') === false }, async (t) => {
   const SqliteCacheStore = require('../../lib/cache/sqlite-cache-store.js')
   const sqliteLocation = 'cache-interceptor.sqlite'
@@ -489,7 +520,7 @@ test('SqliteCacheStore compresses big files with zstd', { skip: skipCompression 
   storeClosed = true
   const DatabaseSync = require('node:sqlite').DatabaseSync
   const db = new DatabaseSync(sqliteLocation)
-  const rows = db.prepare('SELECT compressed, body FROM cacheInterceptorV5 ORDER BY id').all()
+  const rows = db.prepare('SELECT compressed, body FROM cacheInterceptorV6 ORDER BY id').all()
   db.close()
 
   strictEqual(rows.length, 3)

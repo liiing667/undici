@@ -1252,3 +1252,160 @@ test('cache refreshes a credential-bearing non-redirected entry on revalidation'
     await closeServer(server)
   }
 })
+
+// The credential guard must also bind the *consumer* of a redirect-folded
+// entry to the credentials of the request that produced it. An unauthenticated
+// request is allowed to cache a public same-origin redirect response under the
+// original alias key, but that entry must not be replayed to a later
+// credential-bearing request for the same alias: the alias may select a
+// different, protected response for that principal.
+test('cache does not serve an unauthenticated redirect entry to a credential-bearing request', async () => {
+  const state = { redirectEnabled: true, accountHits: 0, fakeHits: 0 }
+  const server = createServer((req, res) => {
+    if (req.url === '/account') {
+      state.accountHits++
+      if (state.redirectEnabled) {
+        res.writeHead(302, {
+          location: '/fake',
+          'cache-control': 'public, max-age=600'
+        })
+        res.end()
+        return
+      }
+      if (req.headers.authorization === 'Bearer alice') {
+        res.writeHead(200, { 'cache-control': 'no-store' })
+        res.end('ALICE PRIVATE')
+        return
+      }
+      res.writeHead(403, { 'cache-control': 'no-store' })
+      res.end('denied')
+      return
+    }
+    if (req.url === '/fake') {
+      state.fakeHits++
+      res.writeHead(200, { 'cache-control': 'public, max-age=600' })
+      res.end('FAKE PAGE')
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+
+  await listen(server)
+  const origin = `http://127.0.0.1:${server.address().port}`
+  const agent = new Agent().compose(
+    interceptors.redirect({ maxRedirections: 2 }),
+    interceptors.cache({
+      store: new cacheStores.MemoryCacheStore(),
+      type: 'shared'
+    })
+  )
+
+  const requestAs = (headers) => agent.request({
+    origin,
+    path: '/account',
+    method: 'GET',
+    headers
+  }).then(response => response.body.text())
+
+  try {
+    assert.equal(await requestAs(undefined), 'FAKE PAGE')
+    state.redirectEnabled = false
+
+    // The anonymous entry is still a legitimate cache hit for another
+    // anonymous request; the fix must not disable alias caching entirely.
+    const accountHits = state.accountHits
+    const fakeHits = state.fakeHits
+    assert.equal(await requestAs(undefined), 'FAKE PAGE')
+    assert.equal(state.accountHits, accountHits)
+    assert.equal(state.fakeHits, fakeHits)
+
+    // A credential-bearing request must not consume the anonymous entry. It
+    // reaches the origin and receives the protected response instead.
+    assert.equal(await requestAs({ authorization: 'Bearer alice' }), 'ALICE PRIVATE')
+    assert.equal(state.accountHits, accountHits + 1)
+  } finally {
+    await agent.close()
+    await closeServer(server)
+  }
+})
+
+// The same credential binding must survive a worker restart that reopens a
+// persistent cache store. The cached entry carries its originating request's
+// credential identity (and the store generation), so a new worker must not
+// serve it to a different principal.
+test('reopened sqlite cache does not serve an unauthenticated redirect entry to a credential-bearing request', { skip: runtimeFeatures.has('sqlite') === false }, async () => {
+  const database = join(tmpdir(), `undici-cache-redirect-credential-consumer-${process.pid}.sqlite`)
+  const state = { redirectEnabled: true, accountHits: 0, fakeHits: 0 }
+  const server = createServer((req, res) => {
+    if (req.url === '/account') {
+      state.accountHits++
+      if (state.redirectEnabled) {
+        res.writeHead(302, {
+          location: '/fake',
+          'cache-control': 'public, max-age=600'
+        })
+        res.end()
+        return
+      }
+      if (req.headers.authorization === 'Bearer alice') {
+        res.writeHead(200, { 'cache-control': 'no-store' })
+        res.end('ALICE PRIVATE')
+        return
+      }
+      res.writeHead(403, { 'cache-control': 'no-store' })
+      res.end('denied')
+      return
+    }
+    if (req.url === '/fake') {
+      state.fakeHits++
+      res.writeHead(200, { 'cache-control': 'public, max-age=600' })
+      res.end('FAKE PAGE')
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+
+  await listen(server)
+  const origin = `http://127.0.0.1:${server.address().port}`
+  const requestAs = (agent, headers) => agent.request({
+    origin,
+    path: '/account',
+    method: 'GET',
+    headers
+  }).then(response => response.body.text())
+
+  try {
+    const firstStore = new cacheStores.SqliteCacheStore({ location: database })
+    const firstAgent = new Agent().compose(
+      interceptors.redirect({ maxRedirections: 2 }),
+      interceptors.cache({ store: firstStore, type: 'shared' })
+    )
+    assert.equal(await requestAs(firstAgent, undefined), 'FAKE PAGE')
+    await firstAgent.close()
+    firstStore.close()
+
+    state.redirectEnabled = false
+    const reopenedStore = new cacheStores.SqliteCacheStore({ location: database })
+    const secondAgent = new Agent().compose(
+      interceptors.redirect({ maxRedirections: 2 }),
+      interceptors.cache({ store: reopenedStore, type: 'shared' })
+    )
+
+    const accountHits = state.accountHits
+    const fakeHits = state.fakeHits
+    assert.equal(await requestAs(secondAgent, undefined), 'FAKE PAGE')
+    assert.equal(state.accountHits, accountHits)
+    assert.equal(state.fakeHits, fakeHits)
+
+    assert.equal(await requestAs(secondAgent, { authorization: 'Bearer alice' }), 'ALICE PRIVATE')
+    assert.equal(state.accountHits, accountHits + 1)
+
+    await secondAgent.close()
+    reopenedStore.close()
+  } finally {
+    await closeServer(server)
+    await rm(database, { force: true })
+  }
+})
